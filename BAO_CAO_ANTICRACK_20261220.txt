@@ -1,0 +1,169 @@
+BAO CAO CHONG BE KHOA IPA SOLUTION
+Ngay: 20/12/2026 · Ban: 1.4.0 · Ngon ngu: tieng Viet
+
+===========================================================================
+1. BAN CU HONG O DAU (co bang chung, khong phai phong doan)
+===========================================================================
+
+Lop bao ve cu chi co 3 thu: ma hoa AES khi goi API, HMAC tren phan hoi, va
+kiem tra han dung luu tren may. Ca 3 deu bi vuot qua de dang:
+
+ a) Han dung nam trong NSUserDefaults (file plist cua app).
+    => Mo file, doi MDLic_Expiry thanh 2099 la app mo vinh vien, khong can key.
+       Day la duong be khoa re nhat va dang mo nhat cua ban 1.3.9.
+
+ b) Chuoi nhay cam nam thang trong binary duoi dang text thuong:
+    - dia chi server key                                          (ai cung doc duoc bang `strings`)
+    - khoa HMAC dung de ky phan hoi                               (doc duoc la tu ky phan hoi gia)
+    => Tu che ra mot "may chu key" gia, hoac tu tao ban ghi hop le trong may.
+
+ c) Khong co kiem tra binary bi va hay chua.
+    => Dung cong cu patch lai ham kiem tra key, hoac doi 1 lenh nhay, la xong.
+
+ d) Khong co chong debug / chong cam Frida.
+    => Cam debugger vao, dat breakpoint ngay cho kiem tra key, sua gia tri thanh YES.
+
+ e) Offline khong co gioi han: tat mang la han dung cu van tinh, nen "chan server"
+    cung la mot cach dung khong can gia han.
+
+===========================================================================
+2. DA THEM 6 LOP (moi thu deu nam trong source, khong phai "meo")
+===========================================================================
+
+| # | Lop chan                                  | Chan duoc kieu be khoa nao                          | File |
+|---|-------------------------------------------|------------------------------------------------------|------|
+| 1 | Ban ghi license trong Keychain + chu ky HMAC cua server | Sua han dung trong plist; copy app sang may khac; tao ban ghi gia | app/sources/MDLicenseStore.mm |
+| 2 | Phat hien lui dong ho + cua so offline 72h | Dua may ve ngay cu de dung tiep; chan server de dung khong can gia han | MDLicenseStore.mm · MDLicenseClient.mm |
+| 3 | Seal toan bo ma may (__TEXT,__text)       | Patch binary, NOP ham kiem tra, doi lenh nhay              | app/sources/MDProtect.mm · tools/mdprotect_seal.py |
+| 4 | Chong debug (PT_DENY_ATTACH + kiem tra P_TRACED + nhip 4s) | Cam debugger / debugserver / LLDB                   | MDProtect.mm |
+| 5 | Phat hien thu vien chen (Substrate/Substitute/ElleKit/Frida/Cycript/SSLKillSwitch…) + DYLD_INSERT_LIBRARIES | Hook bang tweak/Frida de sua ket qua kiem tra | MDProtect.mm |
+| 6 | Ma hoa chuoi luc chay (XOR + volatile, khong cho trinh bien dich tinh san) + strip symbol | `strings` doc server key, doc khoa HMAC, doc danh sach dau hieu phat hien | tools/mdstrgen.py · MDObfuscate.h · MDStrings.generated.h |
+
+Chi tiet tung lop:
+
+[1] Keychain thay cho NSUserDefaults
+    - Ban ghi gom: key, han dung, ma ket qua, chu ky `sig` cua server, moc lan
+      cuoi lien lac server. Luu trong Keychain voi
+      AfterFirstUnlockThisDeviceOnly (khong dong bo iCloud, khong copy sang may khac).
+    - Luc doc lai: tinh lai HMAC tren dung chuoi key|device|han|code, so voi `sig`.
+      Khong khop => xoa sach ban ghi va bat nhap key lai. Nghia la sua han dung
+      trong file la mat key, khong phai duoc them han.
+
+[2] Chong lui dong ho
+    - Moc "lan cuoi gap server" cung co MAC rieng. May nao bi chinh lui gio qua
+      10 phut so voi moc do => khoa lai.
+    - Moc cu hon 72 gio => buoc phai lien lac server lai (key ngan ngay thi het han
+      truoc moc nay rat lau, nen khong anh huong khach binh thuong).
+
+[3] Seal binary
+    - Sau khi link, tools/mdprotect_seal.py bam FNV-1a 64-bit tren section
+      __TEXT,__text (phan ma may) roi ghi vao mot slot rieng o __DATA,__mdseal.
+    - Luc chay, app bam lai chinh vung do va so sanh. Khong khop => bao
+      "Tep ung dung da bi chinh sua" va khong mo menu.
+    - Vi slot nam o __DATA con chu ky nam o __LINKEDIT, ky lai (ad-hoc hay cert
+      cua khach) khong lam sai seal. Chi khi sua ma may moi sai.
+    - Slot = 0 cung bi tu choi (day la dau hieu ban build chua duoc seal, hoac
+      ke tan cong xoa slot de tat kiem tra).
+
+[4]/[5] Chong debug va chong hook
+    - Goi ptrace(PT_DENY_ATTACH) ngay khi app khoi dong: debugger cam sau do bi
+      kernel tu choi.
+    - Kiem tra P_TRACED qua sysctl va quet danh sach image da nap; trung dau hieu
+      => khoa UI va thoat.
+    - Chay lai moi 4 giay (nhe, xem muc 3), nen cam debugger giua tran cung bi bat.
+
+[6] Chuoi ma hoa luc chay
+    - tools/mdstrgen.py sinh mang byte da XOR cho: URL server, khoa HMAC, bundle id,
+      User-Agent, danh sach dau hieu hook, danh sach duong dan jailbreak.
+    - Mang duoc khai bao `volatile` + ham giai ma `noinline`, vi lan dau build
+      minh phat hien clang -O2 da "tinh san" chuoi ra lai thanh text thuong.
+      Da sua va do lai: `strings` khong con thay.
+
+===========================================================================
+3. KIEM CHUNG THAT (so lieu lay tu ban build nay, khong phai uoc luong)
+===========================================================================
+
+| Hang muc | Ket qua |
+|---|---|
+| IPA | Solution_1.4.0_arm64_20261220.ipa · 2.814.978 byte |
+| md5 / sha256 | 314e4a0e5e85da5d5917e319df484f23 · 3b7ea397d2994487… |
+| Binary trong app | 2.419.280 byte · Mach-O 64-bit arm64 · da strip symbol cuc bo |
+| Kien truc | arm64 (iOS 15.0+) |
+| Bundle | com.solution.ff (giu nguyen => key cu van dung) · ten app Solution · 1.4.0 |
+| Chu ky | CodeDirectory + RequirementSet + Entitlements (7.106 byte, y nguyen ban cu) + DER Entitlements (ad-hoc) |
+| Bang chung ma may | stored=0x59dddaccf5952efb · computed=0x59dddaccf5952efb · OK |
+| Thu va 1 byte trong __text roi kiem lai | MISMATCH (0xd34a92f561f3d218) => lop 3 bat dung |
+| `strings` tim khoa HMAC + URL API | 0 lan |
+| `strings` tim Substrate/FridaGadget/cycript | 0 lan |
+| Class bao ve co trong binary | MDProtect · MDLicenseStore (7 tham chieu) |
+| Chi phi kiem tra | 0,60 ms/lan bam 579.688 byte (do tren may build); 1 lan/4 giay |
+| Kich thuoc | Nho hon ban cu 1.3.9 (3,19 MB -> 2,42 MB) nho strip + dead-strip |
+
+===========================================================================
+4. NOI THANG 4 CHO (khong to ve)
+===========================================================================
+
+1) Chua test tren iPhone that. May build khong chay duoc iOS, nen nhung gi minh
+   xac nhan duoc la: build sach 95/95 file, link OK, ky OK, seal khop, chuoi
+   khong lo, entitlements du. Buoc cam may that la cua ban.
+
+2) Chua kich hoat key that tren server: mat khau root cu (tu 13/12) bi tu choi
+   nen minh khong vao duoc VPS. Phan server KHONG bi sua lan nay: giao thuc
+   activate/validate giu nguyen, sig van la HMAC tren key|device|han|code, nen
+   key cu van dung. Can ban gui mat khau moi neu muon minh test 1 key that.
+
+3) Chong be khoa la tang chi phi, khong phai tuyet doi. Ke co source + co
+   tools/mdprotect_seal.py van co the re-seal. Cai khien no vo dung la: key van
+   phai do server cap, va ban 1.4.0 la ban duy nhat con mo duoc neu sau nay ban
+   quyet dinh chan ban cu o phia server.
+
+4) Chi co slice arm64 (giong ban 1.3.9 truoc day). May A12+ van chay binh thuong
+   vi iOS 15+ ho tro arm64 tren tat ca may; muon 2 slice (arm64 + arm64e) thi
+   build tren GitHub Actions hoac noi minh bat them.
+
+===========================================================================
+5. BAN LAM (3 buoc)
+===========================================================================
+
+1. Cai Solution_1.4.0_arm64_20261220.ipa
+   - TrollStore: cai thang.
+   - Hoac Esign/Feather/Sideloadly + cert cua ban: khi ky nho import
+     app/layout/entitlements.plist (thieu la mat quyen kernel).
+   - Bundle com.solution.ff khac ban cu => cai song song, khong de len nhau.
+
+2. Mo app => nhap key => KICH HOAT. Lan dau can mang (de lay `sig` tu server).
+   Key cu da ban cho khach van dung, khong phai cap lai.
+
+3. Thu 3 tinh huong de thay lop bao ve chay:
+   - Cam Frida/debugger roi mo app => app bao "Phat hien hook/inject" va khong
+     vao menu.
+   - Tat mang sau khi da kich hoat => van vao duoc (72 gio), qua han thi khoa.
+   - Dung ban da bi patch (thu doi 1 byte trong binary) => app bao
+     "Tep ung dung da bi chinh sua".
+
+===========================================================================
+6. ROLLBACK
+===========================================================================
+
+- Quay lai ban cu: cai lai Solution_1.3.9_arm64_20261219.ipa (minh con giu).
+- Quay lai source cu: file SOLUTION_IPA_SRC_HANDLE_20261219.zip (minh con giu).
+- Source moi: giai nen SOLUTION_IPA_SRC_ANTICRACK_20261220.zip.
+- Build lai tu source: tools/build_local.sh (can SDK + linker trong may build).
+- Tat lop seal khi test noi bo: MD_PROTECT=0 tools/build_local.sh
+  (ban do CO TINH khong mo duoc, chi de debug).
+
+===========================================================================
+7. FILE GIAO
+===========================================================================
+
+- Solution_1.4.0_arm64_20261220.ipa        app da bao ve, ky ad-hoc, cai duoc
+- PATCH_ANTICRACK_20261220.zip             6 file moi + 6 file sua + 4 file tool
+                                           + DIFF_ANTICRACK.diff (17 file)
+                                           + README_APPLY.txt
+- SOLUTION_IPA_SRC_ANTICRACK_20261220.zip   toan bo source da sua (de push GitHub)
+- BAO_CAO_ANTICRACK_20261220.txt            bao cao nay
+
+Ghi chu: giu nguyen 100% phan chuc nang (aim · marker · ESP · skin · outfit ·
+absorb · rudp · kexploit · XPF · menu). Lan sua nay chi them lop bao ve va
+chinh 3 cho build cho may Linux (PID_PATH dung chuoi C, include <sys/mman.h>,
+include <sys/fileport.h> bang stub) - khong doi hanh vi.
